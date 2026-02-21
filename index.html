@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>ASCII CAM</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #000;
+    touch-action: none;
+    -webkit-user-select: none; user-select: none;
+  }
+  video { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+  #ascii {
+    position: fixed; top: 0; left: 0;
+    width: 100%; height: 100%;
+    font-family: 'Courier New', monospace;
+    font-size: 7px;
+    line-height: 7px;
+    letter-spacing: 0px;
+    white-space: pre;
+    overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  #controls {
+    position: fixed; bottom: 14px; left: 50%;
+    transform: translateX(-50%);
+    display: flex; gap: 6px; z-index: 20; flex-wrap: wrap;
+    justify-content: center;
+  }
+  button {
+    background: rgba(0,0,0,0.85); border: 1px solid #0f0; color: #0f0;
+    padding: 8px 12px; font-family: 'Courier New'; font-size: 10px;
+    cursor: pointer; letter-spacing: 1px;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:active, button.active { background: #0f0; color: #000; }
+
+  #hud {
+    position: fixed; top: 8px; left: 8px;
+    pointer-events: none; z-index: 10;
+    font-family: 'Courier New'; font-size: 10px;
+  }
+  #fps  { color: #0f0; text-shadow: 0 0 6px #0f0; }
+  #mode { color: #0ff; text-shadow: 0 0 6px #0ff; margin-top: 2px; }
+
+  #statusMsg {
+    position: fixed; top: 50%; left: 50%;
+    transform: translate(-50%,-50%);
+    color: #0f0; font-size: 14px; text-align: center;
+    font-family: 'Courier New';
+    text-shadow: 0 0 10px #0f0; z-index: 30;
+  }
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+<div id="ascii"></div>
+
+<div id="hud">
+  <div id="fps">FPS: --</div>
+  <div id="mode">MODE: --</div>
+</div>
+
+<div id="controls">
+  <button onclick="switchCam()">📷 КАМЕРА</button>
+  <button onclick="prevMode()">◀ СТИЛЬ</button>
+  <button onclick="nextMode()">СТИЛЬ ▶</button>
+  <button onclick="prevColor()">◀ ЦВЕТ</button>
+  <button onclick="nextColor()">ЦВЕТ ▶</button>
+  <button onclick="toggleAuto()" id="btnAuto">🔄 АВТО</button>
+</div>
+
+<div id="statusMsg">⟳ Загрузка камеры...</div>
+
+<canvas id="offscreen" style="display:none"></canvas>
+
+<script>
+const video    = document.getElementById('video');
+const asciiDiv = document.getElementById('ascii');
+const offscreen= document.getElementById('offscreen');
+const offCtx   = offscreen.getContext('2d', { willReadFrequently: true });
+const fpsEl    = document.getElementById('fps');
+const modeEl   = document.getElementById('mode');
+const statusEl = document.getElementById('statusMsg');
+
+// ═══════════════════════════════
+//  CHARACTER SETS
+// ═══════════════════════════════
+const CHAR_SETS = [
+  { name: 'КЛАССИК',  chars: ' .,:;i1tfLCG08@#' },
+  { name: 'МАТРИЦА',  chars: ' ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃ' },
+  { name: 'ХАКЕР',    chars: ' .+*#01ABCDEF<>[]{}|/\\' },
+  { name: 'ЦИФРЫ',    chars: ' 0123456789' },
+  { name: 'КИРИЛЛИЦА',chars: ' абвгдеёжзийклмнопрстуфхцчшщъыьэюя' },
+  { name: 'БЛОКИ',    chars: ' ░▒▓█▄▀■□▪▫' },
+  { name: 'СИМВОЛЫ',  chars: ' !@#$%^&*()_+-=<>?/|~`' },
+  { name: 'ЭМОДЗИ-ЛТ',chars: ' .-~+=xXoO0@#' },
+  { name: 'BINARY',   chars: ' 01' },
+  { name: 'БРАЙЛЬ',   chars: ' ⠁⠂⠃⠄⠅⠆⠇⠈⠉⠊⠋⠌⠍⠎⠏⠐⠑⠒⠓⠔⠕⠖⠗⠘⠙⠚⠛⠜⠝⠞⠟⠠⠡⠢⠣⠤⠥⠦⠧⠨⠩⠪⠫⠬⠭⠮⠯⠰⠱⠲⠳⠴⠵⠶⠷⠸⠹⠺⠻⠼⠽⠾⠿' },
+  { name: 'ЗВЁЗДЫ',   chars: ' .·✦✧★☆✵✴✳✲✱✰✯✮' },
+  { name: 'КАРТЫ',    chars: ' ♠♣♥♦AKQJ' },
+];
+
+// ═══════════════════════════════
+//  COLOR MODES
+// ═══════════════════════════════
+const COLOR_MODES = [
+  { name: 'ЗЕЛЁНЫЙ',   fn: (r,g,b,br) => `rgb(0,${80+br*0.7|0},0)` },
+  { name: 'МАТРИЦА+',  fn: (r,g,b,br) => br > 128 ? `rgb(150,255,150)` : `rgb(0,${60+br*0.6|0},0)` },
+  { name: 'РЕАЛЬНЫЙ',  fn: (r,g,b,br) => `rgb(${r},${g},${b})` },
+  { name: 'ГОЛУБОЙ',   fn: (r,g,b,br) => `rgb(0,${br*0.3|0},${br|0})` },
+  { name: 'ФИОЛЕТ',    fn: (r,g,b,br) => `rgb(${br*0.5|0},0,${br|0})` },
+  { name: 'ОГОНЬ',     fn: (r,g,b,br) => {
+    if (br > 200) return `rgb(255,255,${br|0})`;
+    if (br > 100) return `rgb(255,${br|0},0)`;
+    return `rgb(${br|0},0,0)`;
+  }},
+  { name: 'РАДУГА',    fn: (r,g,b,br,x,y) => {
+    const h = (x / 80 * 360 + y * 3) % 360;
+    return `hsl(${h},100%,${30+br*0.3}%)`;
+  }},
+  { name: 'ИНВЕРТ',    fn: (r,g,b,br) => `rgb(${255-r},${255-g},${255-b})` },
+  { name: 'ЯНТАРЬ',    fn: (r,g,b,br) => `rgb(${br|0},${br*0.7|0},0)` },
+  { name: 'РОЗОВЫЙ',   fn: (r,g,b,br) => `rgb(${br|0},${br*0.3|0},${br*0.6|0})` },
+];
+
+let modeIdx  = 0;
+let colorIdx = 0;
+let autoMode = false;
+let autoTimer = null;
+
+let facingMode = 'user';
+let currentStream = null;
+let running = false;
+
+let fc = 0, fpsT = 0, fps = 0;
+
+// ═══════════════════════════════
+//  CAMERA
+// ═══════════════════════════════
+async function startCamera(facing) {
+  facingMode = facing;
+  if (currentStream) currentStream.getTracks().forEach(t => t.stop());
+  try {
+    currentStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 320 }, height: { ideal: 240 } }
+    });
+    video.srcObject = currentStream;
+    await new Promise(r => { video.onloadedmetadata = r; });
+    video.play();
+    statusEl.style.display = 'none';
+    if (!running) { running = true; requestAnimationFrame(renderLoop); }
+  } catch(e) {
+    statusEl.textContent = '❌ НЕТ ДОСТУПА К КАМЕРЕ';
+  }
+}
+
+function switchCam() {
+  facingMode = facingMode === 'user' ? 'environment' : 'user';
+  startCamera(facingMode);
+}
+
+// ═══════════════════════════════
+//  ASCII RENDER
+// ═══════════════════════════════
+function renderLoop() {
+  if (video.readyState < 2) { requestAnimationFrame(renderLoop); return; }
+
+  // FPS
+  fc++;
+  const now = performance.now();
+  if (now - fpsT >= 1000) { fps = fc; fc = 0; fpsT = now; fpsEl.textContent = `FPS: ${fps}`; }
+
+  const vw = video.videoWidth  || 320;
+  const vh = video.videoHeight || 240;
+
+  // Размер символьной сетки — подбираем под экран
+  const screenW = window.innerWidth;
+  const screenH = window.innerHeight;
+  const charW = 4.2;  // примерная ширина символа в пикс (font-size 7px)
+  const charH = 7;
+  const cols = Math.floor(screenW / charW);
+  const rows = Math.floor(screenH / charH);
+
+  // Рисуем видео на offscreen canvas маленького размера
+  offscreen.width  = cols;
+  offscreen.height = rows;
+
+  offCtx.save();
+  if (facingMode === 'user') {
+    offCtx.translate(cols, 0); offCtx.scale(-1, 1);
+  }
+  offCtx.drawImage(video, 0, 0, cols, rows);
+  offCtx.restore();
+
+  const imgData = offCtx.getImageData(0, 0, cols, rows).data;
+
+  const chars  = CHAR_SETS[modeIdx].chars;
+  const colorFn= COLOR_MODES[colorIdx].fn;
+  const clen   = chars.length - 1;
+
+  // Строим HTML через массив span по строкам
+  // Для производительности — одна строка = один span с gradient
+  let html = '';
+
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const i = (y * cols + x) * 4;
+      const r = imgData[i], g = imgData[i+1], b = imgData[i+2];
+      const br = 0.299*r + 0.587*g + 0.114*b;  // яркость
+      const charIdx = Math.floor((br / 255) * clen);
+      const ch = chars[charIdx] || ' ';
+      const color = colorFn(r, g, b, br, x, y);
+      html += `<span style="color:${color}">${ch}</span>`;
+    }
+    html += '\n';
+  }
+
+  asciiDiv.innerHTML = html;
+  modeEl.textContent = `${CHAR_SETS[modeIdx].name} / ${COLOR_MODES[colorIdx].name}`;
+
+  requestAnimationFrame(renderLoop);
+}
+
+// ═══════════════════════════════
+//  CONTROLS
+// ═══════════════════════════════
+function nextMode()  { modeIdx  = (modeIdx  + 1) % CHAR_SETS.length; }
+function prevMode()  { modeIdx  = (modeIdx  - 1 + CHAR_SETS.length) % CHAR_SETS.length; }
+function nextColor() { colorIdx = (colorIdx + 1) % COLOR_MODES.length; }
+function prevColor() { colorIdx = (colorIdx - 1 + COLOR_MODES.length) % COLOR_MODES.length; }
+
+function toggleAuto() {
+  autoMode = !autoMode;
+  document.getElementById('btnAuto').classList.toggle('active', autoMode);
+  if (autoMode) {
+    autoTimer = setInterval(() => {
+      modeIdx  = (modeIdx  + 1) % CHAR_SETS.length;
+      colorIdx = (colorIdx + 1) % COLOR_MODES.length;
+    }, 3000);
+  } else {
+    clearInterval(autoTimer);
+  }
+}
+
+// Свайп для смены стиля
+let touchStartX = 0;
+document.addEventListener('touchstart', e => { touchStartX = e.touches[0].clientX; }, { passive: true });
+document.addEventListener('touchend', e => {
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  if (Math.abs(dx) > 60) {
+    if (dx > 0) nextMode(); else prevMode();
+  }
+}, { passive: true });
+
+// ═══════════════════════════════
+//  START
+// ═══════════════════════════════
+startCamera('user');
+</script>
+</body>
+</html>
